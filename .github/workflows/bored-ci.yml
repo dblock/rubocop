@@ -1,0 +1,104 @@
+name: bored-ci
+
+# A trial of bored-ci on the slowest spec jobs: one coordinator holds a queue
+# of spec files for each system and Ruby, and each queue has the workers that its
+# specs need: 5 for JRuby, 3 for Ruby 2.7 on Windows and 2 for Ruby on Windows.
+on:
+  push:
+    branches: [dblock/bored-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # bored-ci's main, which has no release yet: each job builds the actions from it.
+  BORED_CI_REF: d0293c6c4e29fe37683d2cbed22db2c738286164
+
+jobs:
+  coordinator:
+    name: coordinator
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: dblock/bored-ci
+          ref: ${{ env.BORED_CI_REF }}
+          path: .bored-ci
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: .bored-ci/package-lock.json
+      - name: Build bored-ci
+        working-directory: .bored-ci
+        run: npm ci && npm run build
+      - uses: ./.bored-ci/coordinator
+        with:
+          list: files
+          queues: 5
+
+  worker:
+    name: ${{ matrix.entry.queue }} / worker ${{ matrix.entry.worker }}
+    runs-on: ${{ matrix.entry.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        entry:
+          - { queue: spec-jruby, os: ubuntu-latest, ruby: jruby, encoding: UTF-8, worker: 1, workers: 5, batch: 'auto:5' }
+          - { queue: spec-jruby, os: ubuntu-latest, ruby: jruby, encoding: UTF-8, worker: 2, workers: 5, batch: 'auto:5' }
+          - { queue: spec-jruby, os: ubuntu-latest, ruby: jruby, encoding: UTF-8, worker: 3, workers: 5, batch: 'auto:5' }
+          - { queue: spec-jruby, os: ubuntu-latest, ruby: jruby, encoding: UTF-8, worker: 4, workers: 5, batch: 'auto:5' }
+          - { queue: spec-jruby, os: ubuntu-latest, ruby: jruby, encoding: UTF-8, worker: 5, workers: 5, batch: 'auto:5' }
+          - { queue: spec-windows-2.7, os: windows-latest, ruby: '2.7', encoding: UTF-8, worker: 1, workers: 3 }
+          - { queue: spec-windows-2.7, os: windows-latest, ruby: '2.7', encoding: UTF-8, worker: 2, workers: 3 }
+          - { queue: spec-windows-2.7, os: windows-latest, ruby: '2.7', encoding: UTF-8, worker: 3, workers: 3 }
+          - { queue: spec-windows-ruby, os: windows-latest, ruby: ruby, encoding: UTF-8, worker: 1, workers: 2 }
+          - { queue: spec-windows-ruby, os: windows-latest, ruby: ruby, encoding: UTF-8, worker: 2, workers: 2 }
+          - { queue: ascii-spec-windows-2.7, os: windows-latest, ruby: '2.7', encoding: ASCII, worker: 1, workers: 3 }
+          - { queue: ascii-spec-windows-2.7, os: windows-latest, ruby: '2.7', encoding: ASCII, worker: 2, workers: 3 }
+          - { queue: ascii-spec-windows-2.7, os: windows-latest, ruby: '2.7', encoding: ASCII, worker: 3, workers: 3 }
+          - { queue: ascii-spec-windows-ruby, os: windows-latest, ruby: ruby, encoding: ASCII, worker: 1, workers: 2 }
+          - { queue: ascii-spec-windows-ruby, os: windows-latest, ruby: ruby, encoding: ASCII, worker: 2, workers: 2 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: dblock/bored-ci
+          ref: ${{ env.BORED_CI_REF }}
+          path: .bored-ci
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: .bored-ci/package-lock.json
+      - name: Build bored-ci
+        working-directory: .bored-ci
+        shell: bash
+        run: npm ci && npm run build
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.entry.ruby }}
+          bundler-cache: true
+      # Each worker loads RSpec once and runs every batch in that process,
+      # with the external encoding that `rake spec` or `rake ascii_spec` sets.
+      - uses: ./.bored-ci/worker
+        env:
+          CI_RUBY_VERSION: ${{ matrix.entry.ruby }}
+          SPEC_ENCODING: ${{ matrix.entry.encoding }}
+        with:
+          queue: ${{ matrix.entry.queue }}
+          workers: ${{ matrix.entry.workers }}
+          batch: ${{ matrix.entry.batch }}
+          serve: >-
+            bundle exec ruby -e 'Encoding.default_external = ENV.fetch("SPEC_ENCODING");
+            load File.join(ENV.fetch("BORED_CI_ADAPTERS"), "rspec.rb")'
